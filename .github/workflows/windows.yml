@@ -1,0 +1,20 @@
+name: windows-smoke
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Environment
+        shell: pwsh
+        run: |
+          python --version
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          $wt = Get-Command wt -ErrorAction SilentlyContinue
+          if ($wt) { "Windows Terminal: " + $wt.Source } else { "Windows Terminal: not installed on this runner" }
+          exit 0
+      - name: Smoke test
+        run: python tests/windows_smoke.py

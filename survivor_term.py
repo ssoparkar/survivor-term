@@ -36,6 +36,7 @@ GAME_LEN = 180.0
 BSPEED = 24.0
 HEAD = {"w": (0, -1), "s": (0, 1), "a": (-1, 0), "d": (1, 0)}
 ARROWS = {b"A": "w", b"B": "s", b"C": "d", b"D": "a"}
+TITLE = "Survivor.term [%d,%d]"
 UPGRADES = [("Fire rate +25%", "rate"), ("Bullet damage +1", "dmg"),
             ("Move speed +15%", "spd"), ("Extra projectile", "shot")]
 
@@ -47,6 +48,60 @@ def out(s):
     sys.stdout.flush()
 
 
+def enable_windows_ansi():
+    """Windows: switch on ANSI escape handling for this console window."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        k32.GetStdHandle.restype = wintypes.HANDLE
+        k32.GetStdHandle.argtypes = [wintypes.DWORD]
+        k32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        handle = k32.GetStdHandle(0xFFFFFFF5)            # STD_OUTPUT_HANDLE, (DWORD)-11
+        mode = wintypes.DWORD()
+        if k32.GetConsoleMode(handle, ctypes.byref(mode)):
+            k32.SetConsoleMode(handle, mode.value | 0x0004)   # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    except (AttributeError, OSError):
+        os.system("")   # the older trick with the same effect
+
+
+def win_place(cx, cy):
+    """Windows: find this window by its title and move it to its tile of the grid.
+
+    Works for Windows Terminal and for a classic console window, whatever the
+    font or display scaling, because it measures the window it finds. Placement
+    is cosmetic, so a window that cannot be found or moved is left where it is.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.restype = wintypes.HWND
+        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.MoveWindow.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                      ctypes.c_int, ctypes.c_int, wintypes.BOOL]
+        user32.SetProcessDPIAware()
+        hwnd = None
+        for _ in range(20):
+            hwnd = user32.FindWindowW(None, TITLE % (cx, cy))
+            if hwnd:
+                break
+            time.sleep(0.1)
+        if not hwnd:
+            return
+        time.sleep(0.3)   # let the resize to 42x23 cells land before measuring
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return
+        wd, ht = rect.right - rect.left, rect.bottom - rect.top
+        sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        user32.MoveWindow(hwnd, (sw - GX * wd) // 2 + cx * wd, (sh - GY * ht) // 2 + cy * ht, wd, ht, True)
+    except (AttributeError, OSError):
+        return
+
+
 class Term:
     def __init__(self):
         self.fd = None
@@ -55,7 +110,7 @@ class Term:
 
     def setup(self):
         if WIN:
-            os.system("")  # switches on ANSI escapes in the Windows console
+            enable_windows_ansi()
         else:
             self.fd = sys.stdin.fileno()
             self.old = termios.tcgetattr(self.fd)
@@ -333,7 +388,29 @@ def mac_script(prefix, cx, cy):
     return MAC_SCRIPT % (prefix, WIN_COLS, WIN_ROWS, GX, cx, GY, cy)
 
 
-def spawn_window(port, c, win_ids, procs, errors):
+def spawn_windows_os(argv, cx, cy, attempt, procs):
+    """Windows: Windows Terminal placed and sized, then Windows Terminal plain, then a console window.
+
+    The coordinator retries when no client connects, so each attempt is a
+    simpler launch than the last. Whatever opens, the client then sizes itself
+    and win_place() moves it onto its tile.
+    """
+    wt = None
+    if attempt <= 1:
+        x, y = 80 + cx * 430, 40 + cy * 520   # a first guess; win_place() corrects it
+        wt = ["wt", "-w", "new", "--pos", "%d,%d" % (x, y), "--size", "%d,%d" % (WIN_COLS, WIN_ROWS)]
+    elif attempt == 2:
+        wt = ["wt", "-w", "new"]              # a Windows Terminal too old for --pos/--size
+    if wt:
+        try:
+            procs.append(subprocess.Popen(wt + argv))
+            return
+        except OSError:
+            pass   # Windows Terminal is not installed: use a console window instead
+    procs.append(subprocess.Popen(argv, creationflags=subprocess.CREATE_NEW_CONSOLE))
+
+
+def spawn_window(port, c, win_ids, procs, errors, attempt=1):
     cx, cy = c
     argv = [sys.executable, os.path.abspath(__file__), "--client", str(port), str(cx), str(cy)]
     if sys.platform == "darwin":
@@ -355,11 +432,7 @@ def spawn_window(port, c, win_ids, procs, errors):
     x, y = 200 + cx * WIN_COLS * 9, 100 + cy * WIN_ROWS * 19
     try:
         if WIN:
-            try:
-                procs.append(subprocess.Popen(
-                    ["wt", "--pos", "%d,%d" % (x, y), "--size", "%d,%d" % (WIN_COLS, WIN_ROWS)] + argv))
-            except OSError:
-                procs.append(subprocess.Popen(argv, creationflags=subprocess.CREATE_NEW_CONSOLE))
+            spawn_windows_os(argv, cx, cy, attempt, procs)
         else:
             procs.append(subprocess.Popen(
                 ["xterm", "-geometry", "%dx%d+%d+%d" % (WIN_COLS, WIN_ROWS, x, y), "-e"] + argv))
@@ -403,7 +476,6 @@ def run_coordinator():
             subprocess.run(["osascript", "-e", mac_script("", 0, 0)], capture_output=True, timeout=20)
         except (OSError, subprocess.SubprocessError) as ex:
             errors.append("could not place the first window: %s" % ex)
-    out("\x1b[8;%d;%dt\x1b]0;Survivor.term [0,0]\x07" % (WIN_ROWS, WIN_COLS))
 
     def drop(sock):
         for c, s in list(clients.items()):
@@ -422,6 +494,9 @@ def run_coordinator():
 
     term.setup()
     try:
+        out("\x1b[8;%d;%dt\x1b]0;%s\x07" % (WIN_ROWS, WIN_COLS, TITLE % (0, 0)))
+        if WIN:
+            threading.Thread(target=win_place, args=(0, 0), daemon=True).start()
         next_tick = time.time()
         over_at = None
         while True:
@@ -480,7 +555,7 @@ def run_coordinator():
                 if now - spawned.get(pc, -99) > 6 and tries.get(pc, 0) < 3:
                     spawned[pc] = now
                     tries[pc] = tries.get(pc, 0) + 1
-                    spawn_window(port, pc, win_ids, procs, errors)
+                    spawn_window(port, pc, win_ids, procs, errors, tries[pc])
                 waiting = now - spawned.get(pc, -99) < 5
             game.note = "Opening window %d,%d ..." % pc if waiting else ""
             if not waiting:
@@ -528,7 +603,9 @@ def run_client(port, cx, cy):
     term.setup()
     buf = b""
     try:
-        out("\x1b[8;%d;%dt\x1b]0;Survivor.term [%d,%d]\x07" % (WIN_ROWS, WIN_COLS, cx, cy))
+        out("\x1b[8;%d;%dt\x1b]0;%s\x07" % (WIN_ROWS, WIN_COLS, TITLE % (cx, cy)))
+        if WIN:
+            threading.Thread(target=win_place, args=(cx, cy), daemon=True).start()
         while True:
             rl = [sock] + ([] if WIN else [sys.stdin])
             r, _, _ = select.select(rl, [], [], 0.05 if WIN else None)
