@@ -3,7 +3,8 @@
 1. Plays the game logic through a full run.
 2. Runs the real coordinator loop with scripted keys: walk right into chunk
    1,0, wait for the real client window that opens to connect, then quit.
-   Passes when one client connected and its process exited with code 0.
+   walk down into 1,1, walk back up, then quit. Passes when both clients
+   connected and no client process is left running afterwards.
 
 Used by .github/workflows/windows.yml. Run by hand: python tests/windows_smoke.py
 """
@@ -66,7 +67,7 @@ class RecordingPopen(subprocess.Popen):
         launched.append(self)
 
 
-state = {"sent": False, "seen": None, "shot": False}
+state = {"stage": 0, "since": None}
 SHOT_DIR = os.environ.get("SURVIVOR_SHOTS")   # a folder for screenshots, when set
 
 SHOT_PS = (
@@ -92,22 +93,31 @@ def screenshot(name):
 
 
 def scripted_keys():
+    """Walk right into chunk 1,0, down into 1,1, back up into 1,0, then quit."""
     now = time.time() - start
-    if not state["sent"]:
-        state["sent"] = True
+    game = games[0] if games else None
+    stage = state["stage"]
+    if now > 70:
+        log.append("%5.1fs gave up waiting at stage %d" % (now, stage))
+        return b"\x03"
+    if stage == 0:
+        state["stage"] = 1
         return b"d"
-    if state["seen"] is None and games and (1, 0) in games[0].open:
-        state["seen"] = now
-        log.append("%5.1fs the client for chunk 1,0 connected" % now)
-    if state["seen"] is not None and now > state["seen"] + 2.5:
-        if not state["shot"]:
-            state["shot"] = True
-            screenshot("playing.png")
-        return b"\x03"
-    if now > 45:
-        log.append("%5.1fs gave up waiting" % now)
-        return b"\x03"
-    return b""
+    if game is None:
+        return b""
+    if state["since"] is None:
+        reached = ((stage == 1 and (1, 0) in game.open) or (stage == 2 and (1, 1) in game.open)
+                   or (stage == 3 and game.pchunk() == (1, 0)))
+        if reached:
+            state["since"] = now
+            log.append("%5.1fs stage %d reached; player in chunk %s, open %s"
+                       % (now, stage, game.pchunk(), sorted(game.open)))
+        return b""
+    if now < state["since"] + 2.5:
+        return b""
+    screenshot("%d-%s.png" % (stage, {1: "right", 2: "down", 3: "back-up"}[stage]))
+    state["stage"], state["since"] = stage + 1, None
+    return {1: b"s", 2: b"w", 3: b"\x03"}[stage]
 
 
 st.Game = TestGame
@@ -122,7 +132,7 @@ summary = text[text.rfind("Survivor.term:"):]
 print("\n".join(log))
 print(summary)
 
-ok = "clients connected: 1" in summary
+ok = "clients connected: 2" in summary
 for p in launched:
     try:
         code = p.wait(timeout=10)
@@ -136,9 +146,9 @@ for p in launched:
 print("frames drawn in the first window: %d" % text.count("\x1b[1;1H"))
 
 time.sleep(3)
-screenshot("after-quit.png")
+screenshot("4-after-quit.png")
 print(log[-1] if SHOT_DIR else "no screenshots asked for")
-left = powershell("@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*survivor_term.py*--client*' }).Count")
+left = powershell("@(Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -like '*--client*' }).Count")
 print("client processes still running after quit: %s" % left)
 print("Windows Terminal processes still running: %s" % powershell("@(Get-Process WindowsTerminal -ErrorAction SilentlyContinue).Count"))
 if left != "0":

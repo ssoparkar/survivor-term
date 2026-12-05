@@ -66,22 +66,32 @@ def enable_windows_ansi():
         os.system("")   # the older trick with the same effect
 
 
+def _user32():
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    user32.FindWindowW.restype = wintypes.HWND
+    user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.MoveWindow.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                  ctypes.c_int, ctypes.c_int, wintypes.BOOL]
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+    return user32, ctypes, wintypes
+
+
 def win_place(cx, cy):
     """Windows: find this window by its title and move it to its tile of the grid.
 
     Works for Windows Terminal and for a classic console window, whatever the
-    font or display scaling, because it measures the window it finds. Placement
-    is cosmetic, so a window that cannot be found or moved is left where it is.
+    font or display scaling, because it measures the window it finds. The grid
+    is centred in the desktop's work area; on a screen too small for it the
+    windows are kept fully on screen and overlap instead. Placement is
+    cosmetic, so a window that cannot be found or moved is left where it is.
     """
     try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.windll.user32
-        user32.FindWindowW.restype = wintypes.HWND
-        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-        user32.MoveWindow.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_int,
-                                      ctypes.c_int, ctypes.c_int, wintypes.BOOL]
+        user32, ctypes, wintypes = _user32()
         user32.SetProcessDPIAware()
         hwnd = None
         for _ in range(20):
@@ -96,8 +106,32 @@ def win_place(cx, cy):
         if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
             return
         wd, ht = rect.right - rect.left, rect.bottom - rect.top
-        sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-        user32.MoveWindow(hwnd, (sw - GX * wd) // 2 + cx * wd, (sh - GY * ht) // 2 + cy * ht, wd, ht, True)
+        work = wintypes.RECT()
+        if not user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(work), 0):   # SPI_GETWORKAREA
+            work.left, work.top = 0, 0
+            work.right, work.bottom = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        x = work.left + (work.right - work.left - GX * wd) // 2 + cx * wd
+        y = work.top + (work.bottom - work.top - GY * ht) // 2 + cy * ht
+        x = max(work.left, min(x, work.right - wd))
+        y = max(work.top, min(y, work.bottom - ht))
+        user32.MoveWindow(hwnd, x, y, wd, ht, True)
+    except (AttributeError, OSError):
+        return
+
+
+def win_raise(cx, cy):
+    """Windows: put this chunk's window above the others without taking keyboard focus.
+
+    Called when the player walks into the chunk, so that on a screen where the
+    windows overlap the one being played in is never hidden.
+    """
+    try:
+        user32, _, _ = _user32()
+        hwnd = user32.FindWindowW(None, TITLE % (cx, cy))
+        if hwnd:
+            flags = 0x0001 | 0x0002 | 0x0010          # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+            user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, flags)   # HWND_TOPMOST: jump to the front
+            user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, flags)   # HWND_NOTOPMOST: but do not stay pinned
     except (AttributeError, OSError):
         return
 
@@ -499,6 +533,7 @@ def run_coordinator():
             threading.Thread(target=win_place, args=(0, 0), daemon=True).start()
         next_tick = time.time()
         over_at = None
+        last_pc = (0, 0)
         while True:
             rl = [srv] + list(clients.values()) + ([] if WIN else [sys.stdin])
             r, _, _ = select.select(rl, [], [], max(0.0, next_tick - time.time()))
@@ -549,6 +584,9 @@ def run_coordinator():
             next_tick = max(next_tick + 1.0 / TPS, now)
 
             pc = game.pchunk()
+            if WIN and pc == (0, 0) and last_pc != (0, 0):
+                win_raise(0, 0)
+            last_pc = pc
             game.open = {(0, 0)} | set(clients)
             waiting = False
             if pc != (0, 0) and pc not in clients and not game.over:
@@ -602,6 +640,7 @@ def run_client(port, cx, cy):
     term = Term()
     term.setup()
     buf = b""
+    had_player = True   # a new window opens in front already
     try:
         out("\x1b[8;%d;%dt\x1b]0;%s\x07" % (WIN_ROWS, WIN_COLS, TITLE % (cx, cy)))
         if WIN:
@@ -625,6 +664,11 @@ def run_client(port, cx, cy):
                     buf = buf[4 + n:]
                 if frame is not None:
                     out(frame.decode())
+                    if WIN:
+                        has_player = b"@" in frame   # only the player is drawn as "@"
+                        if has_player and not had_player:
+                            win_raise(cx, cy)
+                        had_player = has_player
             if WIN or sys.stdin in r:
                 keys = read_keys_local()
                 if keys:
