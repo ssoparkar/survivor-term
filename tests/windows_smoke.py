@@ -66,7 +66,29 @@ class RecordingPopen(subprocess.Popen):
         launched.append(self)
 
 
-state = {"sent": False, "seen": None}
+state = {"sent": False, "seen": None, "shot": False}
+SHOT_DIR = os.environ.get("SURVIVOR_SHOTS")   # a folder for screenshots, when set
+
+SHOT_PS = (
+    "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
+    "$b = [System.Windows.Forms.SystemInformation]::VirtualScreen; "
+    "$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; "
+    "$g = [System.Drawing.Graphics]::FromImage($bmp); "
+    "$g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size); "
+    "$bmp.Save('%s'); \"screen $($b.Width)x$($b.Height)\"")
+
+
+def powershell(command):
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", command],
+                       capture_output=True, text=True, timeout=60)
+    return (r.stdout + r.stderr).strip()
+
+
+def screenshot(name):
+    if SHOT_DIR:
+        os.makedirs(SHOT_DIR, exist_ok=True)
+        path = os.path.join(SHOT_DIR, name)
+        log.append("%5.1fs screenshot %s: %s" % (time.time() - start, name, powershell(SHOT_PS % path)))
 
 
 def scripted_keys():
@@ -77,7 +99,10 @@ def scripted_keys():
     if state["seen"] is None and games and (1, 0) in games[0].open:
         state["seen"] = now
         log.append("%5.1fs the client for chunk 1,0 connected" % now)
-    if state["seen"] is not None and now > state["seen"] + 2.0:
+    if state["seen"] is not None and now > state["seen"] + 2.5:
+        if not state["shot"]:
+            state["shot"] = True
+            screenshot("playing.png")
         return b"\x03"
     if now > 45:
         log.append("%5.1fs gave up waiting" % now)
@@ -109,4 +134,13 @@ for p in launched:
     if direct and code != 0:
         ok = False
 print("frames drawn in the first window: %d" % text.count("\x1b[1;1H"))
+
+time.sleep(3)
+screenshot("after-quit.png")
+print(log[-1] if SHOT_DIR else "no screenshots asked for")
+left = powershell("@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*survivor_term.py*--client*' }).Count")
+print("client processes still running after quit: %s" % left)
+print("Windows Terminal processes still running: %s" % powershell("@(Get-Process WindowsTerminal -ErrorAction SilentlyContinue).Count"))
+if left != "0":
+    ok = False
 sys.exit(0 if ok else 1)

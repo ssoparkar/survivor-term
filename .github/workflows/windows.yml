@@ -17,4 +17,12 @@ jobs:
           if ($wt) { "Windows Terminal: " + $wt.Source } else { "Windows Terminal: not installed on this runner" }
           exit 0
       - name: Smoke test
+        env:
+          SURVIVOR_SHOTS: shots
         run: python tests/windows_smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots
+          if-no-files-found: warn
