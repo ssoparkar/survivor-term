@@ -674,10 +674,16 @@ def run_client(port, cx, cy):
                 if keys:
                     sock.sendall(keys)
     except KeyboardInterrupt:
+        # Ctrl+C in any window quits the whole game. Send it, then keep reading
+        # until the coordinator hangs up: closing while frames are still unread
+        # resets the connection, and the coordinator would never see the key.
         try:
             sock.sendall(b"\x03")
-        except OSError:
-            pass
+            sock.settimeout(2.0)
+            while sock.recv(65536):
+                pass
+        except (OSError, KeyboardInterrupt):
+            pass   # the coordinator is gone or Ctrl+C was pressed again: just close
     except OSError:
         pass   # the coordinator went away; just close this window
     finally:
