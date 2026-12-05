@@ -3,8 +3,10 @@
 1. Plays the game logic through a full run.
 2. Runs the real coordinator loop with scripted keys: walk right into chunk
    1,0, wait for the real client window that opens to connect, then quit.
-   walk down into 1,1, walk back up, then quit. Passes when both clients
-   connected and no client process is left running afterwards.
+   walk down into 1,1, walk back up, then quit. After the first step the keys
+   are real keystrokes typed into the client windows. Passes when both
+   clients connected, every keystroke got through, and no client process is
+   left running afterwards.
 
 Used by .github/workflows/windows.yml. Run by hand: python tests/windows_smoke.py
 """
@@ -67,7 +69,7 @@ class RecordingPopen(subprocess.Popen):
         launched.append(self)
 
 
-state = {"stage": 0, "since": None}
+state = {"stage": 0, "since": None, "gave_up": False}
 SHOT_DIR = os.environ.get("SURVIVOR_SHOTS")   # a folder for screenshots, when set
 
 SHOT_PS = (
@@ -92,13 +94,27 @@ def screenshot(name):
         log.append("%5.1fs screenshot %s: %s" % (time.time() - start, name, powershell(SHOT_PS % path)))
 
 
+def real_key(title, keys):
+    """Type into a game window the way a person would: focus it, then send real keystrokes."""
+    result = powershell(
+        "$w = New-Object -ComObject WScript.Shell; $a = $w.AppActivate('%s'); "
+        "Start-Sleep -Milliseconds 400; $w.SendKeys('%s'); \"focused=$a\"" % (title, keys))
+    log.append("%5.1fs real keystroke %s typed into '%s': %s" % (time.time() - start, keys, title, result))
+
+
 def scripted_keys():
-    """Walk right into chunk 1,0, down into 1,1, back up into 1,0, then quit."""
+    """Walk right into chunk 1,0, down into 1,1, back up into 1,0, then quit.
+
+    Only the first key is fed straight to the coordinator (it has no window in
+    this test). The rest are real keystrokes typed into the client windows:
+    "s", the Up arrow, and Ctrl+C.
+    """
     now = time.time() - start
     game = games[0] if games else None
     stage = state["stage"]
     if now > 70:
         log.append("%5.1fs gave up waiting at stage %d" % (now, stage))
+        state["gave_up"] = True
         return b"\x03"
     if stage == 0:
         state["stage"] = 1
@@ -117,7 +133,10 @@ def scripted_keys():
         return b""
     screenshot("%d-%s.png" % (stage, {1: "right", 2: "down", 3: "back-up"}[stage]))
     state["stage"], state["since"] = stage + 1, None
-    return {1: b"s", 2: b"w", 3: b"\x03"}[stage]
+    title, keys = {1: ("Survivor.term [1,0]", "s"), 2: ("Survivor.term [1,1]", "{UP}"),
+                   3: ("Survivor.term [1,0]", "^c")}[stage]
+    real_key(title, keys)
+    return b""
 
 
 st.Game = TestGame
@@ -132,7 +151,7 @@ summary = text[text.rfind("Survivor.term:"):]
 print("\n".join(log))
 print(summary)
 
-ok = "clients connected: 2" in summary
+ok = "clients connected: 2" in summary and not state["gave_up"]
 for p in launched:
     try:
         code = p.wait(timeout=10)

@@ -9,16 +9,27 @@ One file, Python 3, standard library only. Nothing to install.
 
 ## Run it
 
+macOS or Linux:
+
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/ssoparkar/survivor-term/main/survivor_term.py
 python3 survivor_term.py
 ```
 
-Or clone the repository and run `python3 survivor_term.py`.
+Windows (PowerShell or Command Prompt, ideally inside Windows Terminal):
 
-Best on macOS, started from Terminal.app, so the first window can be sized and
-placed with the others. Use a terminal font where a window of 42x23 cells fits
-four to a screen.
+```powershell
+curl.exe -fsSLO https://raw.githubusercontent.com/ssoparkar/survivor-term/main/survivor_term.py
+python survivor_term.py
+```
+
+Or clone the repository and run the file.
+
+| System | Windows open in | Notes |
+|---|---|---|
+| macOS | Terminal.app | Start it from Terminal.app so the first window joins the grid |
+| Windows 10/11 | Windows Terminal | Falls back to plain console windows if Windows Terminal is not installed |
+| Linux | xterm | Written, not tested |
 
 ## Controls
 
@@ -52,20 +63,36 @@ Upgrades: fire rate, bullet damage, move speed, extra projectile.
   tick, and forwards raw keypresses back. It holds no game state.
 - **Windows.** On macOS the coordinator opens each client with `osascript`
   driving Terminal.app, sets it to 42x23 cells, measures it, and places it in
-  the grid. Linux uses `xterm -geometry`; Windows uses `wt --pos --size`.
+  the grid. On Windows it runs `wt -w new --pos --size`; each window then
+  finds itself by its title, measures itself and moves onto its tile, so the
+  layout does not depend on the font or display scaling. If no client connects
+  it retries with a plainer launch, ending with an ordinary console window.
+  Linux uses `xterm -geometry`.
 - **Drawing.** ANSI escape codes with absolute cursor positioning, no screen
   clears, no curses. Keys are read raw with `termios`/`tty` (`msvcrt` on
   Windows). Terminal settings are restored on exit, Ctrl+C or a crash.
 - If a client window is closed by hand the game keeps running, and the window
   reopens the next time the player walks into that chunk.
 
+## How it was tested
+
+- **macOS:** launched for real; windows open, connect and close.
+- **Windows:** an automated run on every push (`tests/windows_smoke.py`, on
+  GitHub's Windows Server 2025 machines, which have Windows Terminal). It
+  starts the real game, walks the player through three chunks so that two
+  Windows Terminal windows open, types real keystrokes into those windows
+  (a letter, an arrow key and Ctrl+C), takes screenshots, and checks that
+  every window closes. It has not been played by a person on Windows.
+- **Linux:** not tested.
+
 ## Known limits
 
-- Tested on macOS only. The Linux and Windows paths are written but have not
-  been run.
-- Started from a terminal other than Terminal.app (iTerm, Ghostty, ...), the
-  first window is not moved into the grid; the other three still open in
-  Terminal.app.
+- On a screen too small for four windows side by side (common on Windows
+  laptops with display scaling), the windows stay fully on screen and overlap;
+  the one the player walks into comes to the front.
+- On macOS, started from a terminal other than Terminal.app (iTerm, Ghostty,
+  ...), the first window is not moved into the grid; the other three still
+  open in Terminal.app.
 - macOS asks once for permission to control Terminal.app the first time a
   window opens.
 - The game pauses for a moment while a new window opens.
